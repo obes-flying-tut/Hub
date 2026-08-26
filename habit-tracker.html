@@ -655,6 +655,11 @@
       background: linear-gradient(135deg, rgba(45,212,168,0.07), transparent);
     }
 
+    .habit-card.priority {
+      border-color: var(--purple);
+      box-shadow: 0 0 0 1px rgba(155,123,255,0.3);
+    }
+
     .check-btn {
       width: 28px;
       height: 28px;
@@ -955,6 +960,19 @@
       color: var(--text-muted);
     }
 
+    .backup-row {
+      display: flex;
+      gap: 8px;
+      justify-content: center;
+      margin-top: 12px;
+      flex-wrap: wrap;
+    }
+
+    .backup-row button {
+      font-size: 0.8rem;
+      padding: 6px 12px;
+    }
+
     @media (max-width: 520px) {
       .stats { grid-template-columns: repeat(2, 1fr); }
       .form-row { flex-direction: column; }
@@ -1006,7 +1024,7 @@
     <div class="garden-section">
       <div class="garden-header">
         <h2>🌱 Your Garden</h2>
-        <span style="font-size:0.75rem;color:var(--text-muted)" id="gardenHint">Plants grow with consistency</span>
+        <span style="font-size:0.75rem;color:var(--text-muted)" id="gardenHint">Plants grow with consistency · Double-tap a habit to prioritize (max 4)</span>
       </div>
       <div class="garden-scene">
         <div class="garden-clouds"></div>
@@ -1042,8 +1060,15 @@
 
     <div class="habit-list" id="habitList"></div>
 
+    <div class="backup-row">
+      <button class="btn-ghost" id="exportBtn">⬇ Export Progress</button>
+      <button class="btn-ghost" id="importBtn">⬆ Import Progress</button>
+      <input type="file" id="importFile" accept=".json" style="display:none" />
+    </div>
+
     <footer>
-      Data stays on this device · localStorage · Grow your garden 🌿
+      Data stays on this device · localStorage · Grow your garden 🌿<br>
+      Progress auto-saves. Use Export for backup. On iPhone: Add to Home Screen for permanent saves.
     </footer>
   </div>
 
@@ -1293,13 +1318,15 @@
       motive: null,
       obstacle: null,
       tod: 'flexible',
-      startCount: 4
+      startCount: 4,
+      priorities: []
     };
     let editingId = null;
     let quizAnswers = {
       focus: [], time: null, exp: null,
       motive: null, obstacle: null, tod: null, count: null
     };
+    let lastTap = { id: null, time: 0 };
 
     const TOTAL_STEPS = 9;
 
@@ -1390,6 +1417,7 @@
         state.xpToday = 0;
         state.xpTodayDate = todayISO();
       }
+      if (!state.priorities) state.priorities = [];
     }
 
     function save() {
@@ -1511,19 +1539,27 @@
         return;
       }
 
-      list.innerHTML = state.habits.map(h => {
+      // Sort priorities first
+      const sorted = [...state.habits].sort((a, b) => {
+        const aP = state.priorities.includes(a.id) ? 0 : 1;
+        const bP = state.priorities.includes(b.id) ? 0 : 1;
+        return aP - bP;
+      });
+
+      list.innerHTML = sorted.map(h => {
         const done = (h.completed || []).includes(todayISO());
         const streak = calcStreak(h);
         const longest = calcLongest(h);
         const active = isActiveToday(h);
         const xp = xpForHabit(h);
+        const isPrio = state.priorities.includes(h.id);
         return `
-          <div class="habit-card ${done ? 'done-today' : ''}" data-id="${h.id}">
+          <div class="habit-card ${done ? 'done-today' : ''} ${isPrio ? 'priority' : ''}" data-id="${h.id}">
             <button class="check-btn" title="${done ? 'Undo' : 'Mark done (+' + xp + ' XP)'}" ${!active ? 'disabled style="opacity:0.4"' : ''}>
               ${done ? '✓' : ''}
             </button>
             <div class="habit-body">
-              <div class="habit-name">${escapeHtml(h.name)}</div>
+              <div class="habit-name">${isPrio ? '⭐ ' : ''}${escapeHtml(h.name)}</div>
               <div class="habit-meta">
                 <span>${h.freq}</span>
                 <span class="streak">🔥 <strong>${streak}</strong> streak</span>
@@ -1544,12 +1580,41 @@
         card.querySelector('.check-btn').addEventListener('click', () => toggleComplete(id));
         card.querySelector('.edit-btn').addEventListener('click', () => openEdit(id));
         card.querySelector('.delete-btn').addEventListener('click', () => deleteHabit(id));
+
+        // Double-tap for priority
+        card.addEventListener('click', e => {
+          if (e.target.closest('button')) return;
+          const now = Date.now();
+          if (lastTap.id === id && now - lastTap.time < 400) {
+            togglePriority(id);
+            lastTap = { id: null, time: 0 };
+          } else {
+            lastTap = { id, time: now };
+          }
+        });
       });
+    }
+
+    function togglePriority(id) {
+      const idx = state.priorities.indexOf(id);
+      if (idx >= 0) {
+        state.priorities.splice(idx, 1);
+        toast('Removed from focus');
+      } else {
+        if (state.priorities.length >= 4) {
+          toast('Max 4 priority habits');
+          return;
+        }
+        state.priorities.push(id);
+        toast('⭐ Priority focus');
+      }
+      save();
+      renderHabits();
     }
 
     function escapeHtml(str) {
       return String(str).replace(/[&<>"']/g, c =>
-        ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+        ({ '&':'&','<':'<','>':'>','"':'"',"'":'&#39;' }[c]));
     }
 
     function addHabit(name, freq = 'daily', xpValue = 15, plantEmoji = null) {
@@ -1589,6 +1654,7 @@
     function deleteHabit(id) {
       if (!confirm('Remove this plant from your garden?')) return;
       state.habits = state.habits.filter(h => h.id !== id);
+      state.priorities = state.priorities.filter(p => p !== id);
       save();
       renderHabits();
       toast('Plant removed');
@@ -1637,11 +1703,42 @@
         motive: null,
         obstacle: null,
         tod: 'flexible',
-        startCount: 4
+        startCount: 4,
+        priorities: []
       };
       save();
       showOnboard();
       toast('Everything cleared');
+    }
+
+    function exportProgress() {
+      const data = JSON.stringify(state, null, 2);
+      const blob = new Blob([data], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `habit-garden-backup-${todayISO()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast('Progress exported!');
+    }
+
+    function importProgressFile(file) {
+      const reader = new FileReader();
+      reader.onload = e => {
+        try {
+          const parsed = JSON.parse(e.target.result);
+          if (!parsed.habits) throw new Error('Invalid file');
+          state = { ...state, ...parsed };
+          if (!state.priorities) state.priorities = [];
+          save();
+          renderHabits();
+          toast('Progress imported!');
+        } catch (err) {
+          toast('Invalid backup file');
+        }
+      };
+      reader.readAsText(file);
     }
 
     function showOnboard() {
@@ -1757,6 +1854,13 @@
       if (confirm('Retake the questionnaire? Current habits stay unless you clear them.')) {
         showOnboard();
       }
+    });
+
+    document.getElementById('exportBtn').addEventListener('click', exportProgress);
+    document.getElementById('importBtn').addEventListener('click', () => document.getElementById('importFile').click());
+    document.getElementById('importFile').addEventListener('change', e => {
+      if (e.target.files[0]) importProgressFile(e.target.files[0]);
+      e.target.value = '';
     });
 
     document.getElementById('cancelEdit').addEventListener('click', closeEdit);
